@@ -32,7 +32,24 @@ find "$ROOT/bin" -maxdepth 1 -name '*.dll' -exec cp -t "$OUT" {} +
 # libcurl itself is renamed, because the shim takes its place under the name the
 # game loads (XCurl.dll) and forwards here.
 mv "$OUT/libcurl-4.dll" "$OUT/xcurl_real.dll"
-cp "$ROOT/etc/ssl/certs/ca-bundle.crt" "$OUT/cacert.pem"
+
+echo "== Fetching the CA trust store"
+# Not taken from the msys2 closure: that package ships ca-bundle.crt as an empty
+# placeholder for update-ca-trust to fill in, and its only real bundle is
+# p11-kit's unfiltered NSS dump with no purpose attributes. See
+# third_party/cacert.lock for the pin and the refresh procedure.
+read -r ca_url ca_sha _ < <(grep -vE '^\s*(#|$)' "$SRC/third_party/cacert.lock")
+[ -n "$ca_url" ] && [ -n "$ca_sha" ] ||
+  { echo "!! third_party/cacert.lock has no pinned bundle" >&2; exit 1; }
+ca="$WORK/cacert.pem"
+[ -f "$ca" ] || curl -fsSL --retry 5 --retry-delay 3 "$ca_url" -o "$ca"
+got="$(sha256sum "$ca" | cut -d' ' -f1)"
+[ "$got" = "$ca_sha" ] ||
+  { echo "!! CA bundle SHA mismatch (want $ca_sha, got $got)." >&2
+    echo "   The store was probably refreshed upstream; review and re-pin" \
+         "third_party/cacert.lock rather than deleting the check." >&2; exit 1; }
+cp "$ca" "$OUT/cacert.pem"
+echo "   $(grep -c 'BEGIN CERTIFICATE' "$OUT/cacert.pem") roots (verified)"
 
 echo "== Generating the forwarding .def"
 "$SRC/scripts/gen-def.sh" "$OUT/xcurl_real.dll" "$WORK/xcurl.def" xcurl_real
@@ -84,6 +101,13 @@ missing="$(comm -23 <(echo "$exp_real") <(echo "$exp_shim"))"
   { echo "!! XCurl.dll is missing exports the real libcurl has:" >&2
     echo "$missing" >&2; exit 1; }
 echo "   $(wc -l <<<"$exp_shim") exports, $fwd forwarded (ok)"
+# An empty or truncated trust store fails *open* in the worst way: the game's
+# HTTPS calls all fail verification and the title reports a generic sign-in
+# error with nothing pointing at the certificate file. This shipped once, as a
+# zero-byte cacert.pem copied from the msys2 placeholder.
+roots="$(grep -c 'BEGIN CERTIFICATE' "$OUT/cacert.pem" || true)"
+[ "$roots" -ge 50 ] ||
+  { echo "!! cacert.pem has only $roots roots; the trust store is not usable" >&2; exit 1; }
 
 echo
 echo "Set built: $OUT"

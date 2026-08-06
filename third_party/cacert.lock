@@ -1,0 +1,23 @@
+# The CA trust store shipped beside the game, pinned by URL and SHA-256.
+#
+# curl.se/ca/cacert.pem is Mozilla's root store converted to PEM by the curl
+# project, filtered to roots trusted for *server authentication*. That filtering
+# is why it is fetched rather than taken from the pinned msys2 closure: the
+# ca-certificates package ships etc/ssl/certs/ca-bundle.crt as an empty
+# placeholder that update-ca-trust fills in at install time, and the only real
+# bundle in the package is p11-kit's unfiltered NSS dump - 175 certificates with
+# no purpose attributes, which would extend TLS trust to roots Mozilla trusts
+# only for S/MIME or code signing.
+#
+# Pinned rather than fetched live, so a build is reproducible and a compromised
+# or hijacked mirror cannot silently widen what the game will trust.
+#
+# REFRESH THIS. A trust store is the one pinned input that should not be left
+# alone: roots are added, and roots are distrusted. Mozilla revises the store
+# roughly quarterly.
+#
+#   curl -fsSL https://curl.se/ca/cacert.pem -o /tmp/cacert.pem
+#   sha256sum /tmp/cacert.pem       # update the line below, note the date
+#
+# url sha256 mozilla-store-date
+https://curl.se/ca/cacert.pem 3ff344e30b9b1ed2971044eabb438a08f2e2245ddb5f8ab1a3ad8b63ab4eaf91 2026-07-16
