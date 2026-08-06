@@ -33,9 +33,10 @@ put() {
   cp -f "$from" "$dest"
 }
 
-# Earlier versions of this project shipped libcurl as a separate xcurl_real.dll
-# plus its ~25-DLL runtime closure. Nothing loads those now that libcurl is
-# linked into XCurl.dll, so put back whatever they displaced.
+# A prior local build may have installed libcurl as a separate xcurl_real.dll
+# plus its ~25-DLL runtime closure, from before libcurl was linked into
+# XCurl.dll statically. Nothing loads those now, so put back whatever they
+# displaced.
 #
 # Restore-only, deliberately. A file we displaced is identified beyond doubt by
 # the *.xodus-orig we wrote beside it, and putting it back is exactly the undo.

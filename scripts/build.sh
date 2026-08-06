@@ -54,10 +54,9 @@ echo "== Generating the .def"
 "$SRC/scripts/gen-def.sh" "$ROOT/bin/libcurl-4.dll" "$WORK/xcurl.def"
 
 echo "== Building the shim"
-# Compiled against the *same pinned package's* curl.h, so the shim's view of the
-# ABI cannot drift from the libcurl it links against. The previous hand-declared
-# version got CURLSHOPT_LOCKFUNC wrong by one and crashed libcurl inside the
-# connection pool; with real headers that is a compile error.
+# Compiled against the *same pinned package's* curl.h, not a hand-declared API,
+# so the shim's view of the ABI cannot silently drift from the libcurl it links
+# against - a mismatched option or callback signature is a compile error.
 #
 # The static link line comes from libcurl's own .pc rather than a hand-kept list,
 # so a libcurl bump that adds a dependency does not silently drop a feature. Its
@@ -95,8 +94,9 @@ extra="$("$OBJDUMP" -p "$OUT/XCurl.dll" | awk '/DLL Name:/{print $3}' \
 [ -z "$extra" ] ||
   { echo "!! XCurl.dll still imports non-system DLLs, so it is not self-contained:" >&2
     echo "$extra" >&2; exit 1; }
-# A forwarder here would mean the .def slipped back into the two-DLL shape and
-# named a module we no longer ship - every such call would fail to resolve.
+# A forwarder here would mean the .def named a second module to resolve the
+# symbol from - but nothing else ships beside this DLL, so every such call
+# would fail to resolve.
 fwd="$("$OBJDUMP" -p "$OUT/XCurl.dll" | grep -c 'Forwarder RVA' || true)"
 [ "$fwd" -eq 0 ] ||
   { echo "!! XCurl.dll has $fwd export forwarders; nothing is shipped to forward to" >&2; exit 1; }

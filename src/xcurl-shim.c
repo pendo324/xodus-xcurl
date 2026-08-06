@@ -38,11 +38,9 @@
  * directly at link time and never come through here, which is what we want -
  * the adaptations belong to the game's use of the API, not to libcurl's.
  *
- * This file is compiled against the pinned libcurl's own headers. That is not a
- * detail: an earlier version declared the API by hand and got CURLSHOPT_LOCKFUNC
- * wrong by one, which silently registered the unlock callback as the lock
- * callback and crashed libcurl on a null dereference inside the connection pool.
- * Real headers turn that class of mistake into a compile error.
+ * This file is compiled against the pinned libcurl's own headers, not a
+ * hand-declared API - so the two cannot silently disagree on an option or
+ * callback signature. That class of mistake becomes a compile error instead.
  */
 /* We link libcurl statically, so its own declarations must not be dllimport -
  * that is exactly what CURL_STATICLIB turns off. Our exports come from the
