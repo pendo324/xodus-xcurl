@@ -1,7 +1,9 @@
 # xodus-xcurl
 
-A drop-in replacement for the GDK's `XCurl.dll`, built from a SHA-pinned stock
-libcurl plus a thin shim that adapts it to what GDK titles expect.
+A drop-in replacement for the GDK's `XCurl.dll`: one self-contained DLL, built
+from a SHA-pinned stock libcurl plus a thin shim that adapts it to what GDK
+titles expect. It has no dependency beyond the Windows API, so installing it is
+two files — `XCurl.dll` and `cacert.pem`.
 
 GDK titles reach the network through `XCurl.dll`, which exports a subset of
 libcurl's C API. A stock libcurl can stand in for it — but not unmodified, for
@@ -42,18 +44,33 @@ suspected regression can be isolated in one launch.
 required", leaving the in-game Friends list empty. The shim rewrites it to
 `/users/me/`.
 
-Everything else is a PE export forwarder to the real libcurl, so calls that need
-no adaptation never enter this DLL's code.
+Everything else is the statically linked libcurl's own code, exported directly.
+Only the five interposed functions pass through the shim, and only when the
+*game* calls them — libcurl's internal calls bind at link time and never come
+back through here.
 
 ## Why a shim and not a patched libcurl
 
-The runtime DLLs are stock msys2 packages pinned by filename and SHA-256 in
+Every input is a stock msys2 package pinned by filename and SHA-256 in
 [`third_party/xcurl-msys2.lock`](third_party/xcurl-msys2.lock). Anyone can re-run
 the build and get the same bytes without trusting a binary we hand them. Building
 libcurl from source would trade that away for a perpetual rebase of the
 OpenSSL/nghttp2/ngtcp2/libpsl/libssh2/zstd/zlib closure — and the Minecraft URL
 rewrite would still need a shim regardless, since it is a title bug rather than a
 libcurl one.
+
+Note what the static link does and does not preserve. The shipped `XCurl.dll` is
+*not* itself a stock artifact you can checksum against msys2, the way a copied
+`libcurl-4.dll` would be; it is reproducible **from** stock artifacts instead.
+What that buys is self-containment: an earlier version of this project shipped
+libcurl as a second DLL plus its ~25-DLL runtime closure — 39 files, 25 MB — and
+every one of those was a name another module in the process could shadow. The
+single DLL is 10 MB and imports nothing but Windows.
+
+The one build-time wrinkle is that msys2's static archives expect msys2's
+mingw-w64 CRT (`libcrypto.a` references `__imp__vsnprintf`, which a distro
+mingw-w64 does not provide), so that CRT is pinned in the same lock file and its
+`lib` directory goes first on the link line.
 
 ## Build
 
@@ -74,9 +91,12 @@ for f in TITLE_DIR/*.xodus-orig; do mv "$f" "${f%.xodus-orig}"; done
 
 ## How it is put together
 
-`scripts/gen-def.sh` reads the real libcurl's export table and generates a `.def`
-in which the five interposed functions export normally and every other symbol
-becomes a forwarder (`curl_easy_perform = xcurl_real.curl_easy_perform`). This
+`scripts/gen-def.sh` reads a real libcurl's export table — as a manifest only; that
+DLL is not shipped — and generates a `.def` listing all of it. The five interposed
+functions are exported under libcurl's name but bound to ours
+(`curl_easy_init = shim_curl_easy_init`), which is why the shim defines them
+under a `shim_` prefix: the real symbol has to stay reachable for us to call
+through to. Every other name is exported straight out of `libcurl.a`. This
 matters more than it sounds: the previous hand-written version had trampolines
 for exactly the 17 symbols the current libHttpClient happens to call, and XCurl
 is loaded dynamically, so any other symbol — a different GDK version, a different
@@ -85,7 +105,7 @@ at all. Deriving the list from the DLL means the export surface is libcurl's
 whole API by construction. `build.sh` asserts the two tables match exactly.
 
 The shim is compiled against the `curl.h` from the *same pinned package*, so its
-view of the ABI cannot drift from the libcurl it forwards to. That is not
+view of the ABI cannot drift from the libcurl it links against. That is not
 cosmetic: an earlier version declared the API by hand and had `CURLSHOPT_LOCKFUNC`
 off by one, which silently registered the unlock callback as the lock callback —
 every lock performed a release, nothing ever locked, and libcurl crashed on a
@@ -106,8 +126,9 @@ account data.
 ```
 src/xcurl-shim.c            the shim; five interposed functions
 scripts/fetch-msys2.sh      download + SHA-verify + extract the pinned closure
-scripts/gen-def.sh          generate the forwarding .def from the real DLL
-scripts/build.sh            orchestrate + verify
+scripts/gen-def.sh          generate the .def from a real libcurl's exports
+scripts/build.sh            orchestrate + verify (incl. that nothing leaked in)
 scripts/install.sh          install beside a title, reversibly
 third_party/xcurl-msys2.lock  the pinned package set
+third_party/cacert.lock       the pinned CA trust store
 ```

@@ -3,8 +3,9 @@
 #
 #   scripts/install.sh TITLE_DIR [SET_DIR]
 #
-# The title loads its HTTP stack by name, so the shim is installed *as* XCurl.dll
-# and the real libcurl sits next to it as xcurl_real.dll. Both letter-cases of
+# The title loads its HTTP stack by name, so the shim is installed *as* XCurl.dll.
+# It has libcurl linked in, so that file and the CA bundle are the whole set -
+# nothing else needs to land here. Both letter-cases of
 # the name are written when the title uses them: the shipped Minecraft directory
 # has been seen with XCurl.dll and Xcurl.dll side by side, and which one the
 # loader picks on a case-sensitive filesystem depends on how the game spelled it.
@@ -32,6 +33,36 @@ put() {
   cp -f "$from" "$dest"
 }
 
+# Earlier versions of this project shipped libcurl as a separate xcurl_real.dll
+# plus its ~25-DLL runtime closure. Nothing loads those now that libcurl is
+# linked into XCurl.dll, so put back whatever they displaced.
+#
+# Restore-only, deliberately. A file we displaced is identified beyond doubt by
+# the *.xodus-orig we wrote beside it, and putting it back is exactly the undo.
+# A file we *added* left no such marker - and on a directory another installer
+# has also written to, "it looks like one of ours" is not good enough to delete
+# on. An unused DLL beside the game is harmless; deleting someone else's is not.
+# (This is not hypothetical: these names collide with what BedrockOnLinux
+# installs, byte-for-byte, because both sets come from the same msys2 pins.)
+#
+# xcurl_real.dll is the one exception: nothing but this project has ever created
+# that name, so it is unambiguously ours to remove.
+CLOSURE="$SRC/build/work/root/mingw64/bin"
+if [ -d "$CLOSURE" ]; then
+  reverted=0
+  for f in "$CLOSURE"/*.dll; do
+    name="$(basename "$f")"
+    [ -e "$TITLE/$name.xodus-orig" ] || continue
+    mv -f "$TITLE/$name.xodus-orig" "$TITLE/$name"
+    reverted=$((reverted+1))
+  done
+  if [ -e "$TITLE/xcurl_real.dll" ]; then
+    rm -f "$TITLE/xcurl_real.dll"; reverted=$((reverted+1))
+  fi
+  [ "$reverted" -eq 0 ] ||
+    echo "== Reverted $reverted DLLs left over from the old two-DLL layout"
+fi
+
 echo "== Installing into $TITLE"
 for f in "$SET"/*.dll "$SET"/cacert.pem; do
   [ -e "$f" ] || continue
@@ -53,5 +84,5 @@ if [ "$installed" -eq 0 ]; then
   put "$SET/XCurl.dll" "$TITLE/XCurl.dll"; installed=1
 fi
 
-echo "   ok: XCurl.dll (x$installed) + xcurl_real.dll + runtime closure + cacert.pem"
+echo "   ok: XCurl.dll (x$installed) + cacert.pem"
 echo "   revert: for f in $TITLE/*.xodus-orig; do mv \"\$f\" \"\${f%.xodus-orig}\"; done"

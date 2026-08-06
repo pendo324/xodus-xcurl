@@ -1,6 +1,13 @@
-# msys2 mingw64 runtime closure of mingw-w64-x86_64-curl (name filename sha256).
-# Regenerate: delete this file and re-run scripts/build-openssl-xcurl.sh.
+# msys2 mingw64 closure of mingw-w64-x86_64-curl and -crt-git (name filename sha256).
+# Regenerate: delete this file and re-run scripts/fetch-msys2.sh.
+#
+# crt-git is a *build-time* pin, not a shipped one. msys2's static libraries are
+# compiled against msys2's mingw-w64 CRT, which declares some CRT entry points as
+# dllimport: libcrypto.a references __imp__vsnprintf, and a distro mingw-w64 that
+# provides plain _vsnprintf instead fails the link. Pinning the CRT the archives
+# were built against makes the static link work on any host toolchain.
 mingw-w64-x86_64-curl mingw-w64-x86_64-curl-8.21.0-2-any.pkg.tar.zst 4edcde9de2f033ae6e734e295613aef65c41ce5ab77edfc21ef82f0434d49ea0
+mingw-w64-x86_64-crt-git mingw-w64-x86_64-crt-git-13.0.0.r380.gb83511db8-1-any.pkg.tar.zst f2d7563f8684de1b8b65d22e6667570c1adc6a2fa63b91cdc7a94a2f0797ea35
 mingw-w64-x86_64-gcc-libs mingw-w64-x86_64-gcc-libs-16.1.0-5-any.pkg.tar.zst aa560f5438c35b71c3e7b24fd5becbca028f70c5b4d1f1697a86ff80fec947da
 mingw-w64-x86_64-c-ares mingw-w64-x86_64-c-ares-1.34.8-1-any.pkg.tar.zst 34c1b4c196f52bd3f0c0b4ac652fabd2325086183c000baa10f721c815b29542
 mingw-w64-x86_64-brotli mingw-w64-x86_64-brotli-1.2.0-1-any.pkg.tar.zst f5f2f7e723a08378241d15f0537386950c1a48e2d82bc47bedd632bd61852aba

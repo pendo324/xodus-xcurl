@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# Download, verify and extract the msys2 mingw64 libcurl runtime closure into
+# Download, verify and extract the msys2 mingw64 libcurl closure into
 # WORKDIR/root, from the exact package set pinned in third_party/xcurl-msys2.lock.
 #
-# The lock is what makes the shipped XCurl auditable: every runtime DLL is a
-# stock msys2 package identified by filename + SHA-256, so a third party can
-# re-run this and get the same bytes without trusting anything we hand them. A
-# from-source libcurl build would trade that property for a perpetual rebase of
-# the OpenSSL/nghttp2/ngtcp2/libpsl/libssh2/zstd/zlib closure, which is why this
+# The lock is what keeps the shipped XCurl auditable: every input is a stock
+# msys2 package identified by filename + SHA-256, so a third party can re-run
+# this and get the same bytes without trusting anything we hand them. We link
+# libcurl's *static* archives out of these packages, so the shipped DLL is not
+# itself a stock artifact - but it is reproducible from stock ones. A from-source
+# libcurl build would give that up too and add a perpetual rebase of the
+# OpenSSL/nghttp2/ngtcp2/libpsl/libssh2/zstd/zlib closure, which is why this
 # project patches libcurl's *behavior* from the outside (see src/xcurl-shim.c)
 # rather than its source.
 #
@@ -20,7 +22,9 @@ set -Eeuo pipefail
 WORK="${1:?usage: fetch-msys2.sh WORKDIR}"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MSYS2_REPO="${MSYS2_REPO:-https://repo.msys2.org/mingw/mingw64}"
-ROOT_PKG="mingw-w64-x86_64-curl"
+# curl brings the headers and the whole static-link closure; crt-git supplies the
+# msys2 CRT those archives were compiled against (see the note in the lock file).
+ROOT_PKGS=(mingw-w64-x86_64-curl mingw-w64-x86_64-crt-git)
 LOCK="${XCURL_LOCK:-$SRC/third_party/xcurl-msys2.lock}"
 
 for t in curl tar zstd sha256sum awk; do
@@ -41,7 +45,7 @@ if [ -f "$LOCK" ]; then
   done < <(grep -vE '^\s*(#|$)' "$LOCK")
   echo "   ${#order[@]} pinned packages"
 else
-  echo "== No lock; resolving the current msys2 closure of $ROOT_PKG"
+  echo "== No lock; resolving the current msys2 closure of ${ROOT_PKGS[*]}"
   "${CURL[@]}" "$MSYS2_REPO/mingw64.db" -o "$WORK/mingw64.db"
   mkdir -p "$WORK/db"; tar -C "$WORK/db" -xf "$WORK/mingw64.db"
 
@@ -67,7 +71,7 @@ else
     [ -n "${PROVIDES[$tok]:-}" ] && { echo "${PROVIDES[$tok]}"; return; }
     return 1
   }
-  declare -A SEEN; queue=("$ROOT_PKG")
+  declare -A SEEN; queue=("${ROOT_PKGS[@]}")
   while ((${#queue[@]})); do
     pkg="${queue[0]}"; queue=("${queue[@]:1}")
     [ -n "${SEEN[$pkg]:-}" ] && continue
@@ -89,7 +93,7 @@ else
   done
   echo "   resolved ${#order[@]} packages; writing $LOCK"
   {
-    echo "# msys2 mingw64 runtime closure of $ROOT_PKG (name filename sha256)."
+    echo "# msys2 mingw64 closure of ${ROOT_PKGS[*]} (name filename sha256)."
     echo "# Regenerate: delete this file and re-run scripts/fetch-msys2.sh."
     for pkg in "${order[@]}"; do
       printf '%s %s %s\n' "$pkg" "${PKG_FILE[$pkg]}" "${PKG_SHA[$pkg]}"
@@ -109,12 +113,19 @@ for pkg in "${order[@]}"; do
     tar -C "$WORK/root" --use-compress-program=unzstd -xf "$out"
 done
 
-# The headers matter as much as the DLLs here: the shim is compiled against the
+# The headers matter as much as the archives: the shim is compiled against the
 # curl.h from this same pinned package, so its view of the ABI cannot drift from
-# the libcurl it forwards to.
+# the libcurl it is linked against.
 [ -f "$WORK/root/mingw64/include/curl/curl.h" ] ||
   { echo "!! no curl/curl.h in the extracted closure" >&2; exit 1; }
+[ -f "$WORK/root/mingw64/lib/libcurl.a" ] ||
+  { echo "!! no libcurl.a in the extracted closure" >&2; exit 1; }
+# libcurl-4.dll is not shipped; it is the manifest gen-def.sh reads the export
+# surface from, so the .def cannot drift from what a real libcurl exports.
 [ -f "$WORK/root/mingw64/bin/libcurl-4.dll" ] ||
   { echo "!! no libcurl-4.dll in the extracted closure" >&2; exit 1; }
+# Provided by crt-git; without it the static archives will not link (see lock).
+[ -f "$WORK/root/mingw64/lib/libmsvcrt.a" ] ||
+  { echo "!! no libmsvcrt.a; the msys2 CRT pin is missing from the lock" >&2; exit 1; }
 echo "   ok: $WORK/root/mingw64 (curl.h $(awk -F'"' '/LIBCURL_VERSION /{print $2}' \
   "$WORK/root/mingw64/include/curl/curlver.h"))"

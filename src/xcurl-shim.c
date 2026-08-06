@@ -22,12 +22,21 @@
  *      /users/xuid()/people/... - which peoplehub rejects with HTTP 400 "Owner
  *      XUID is required", leaving the in-game Friends list empty.
  *
- * Everything else is forwarded to the real libcurl (shipped alongside as
- * xcurl_real.dll) by PE export forwarders generated into the .def at build
- * time, so the export surface is libcurl's entire API rather than the handful
- * of symbols today's libHttpClient happens to call. Only the five functions
- * below are interposed; adding a sixth means adding it to the intercept list in
- * scripts/gen-def.sh so the generator stops forwarding it.
+ * libcurl is linked into this DLL statically, so the shipped XCurl.dll is one
+ * self-contained file with no dependency beyond the Windows API. Its exports are
+ * libcurl's entire API - generated into the .def from a real libcurl's export
+ * table, not from the handful of symbols today's libHttpClient happens to call.
+ *
+ * The five functions below are the interposed ones. Each is named shim_<name>
+ * and exported under libcurl's name by the .def, which leaves the real symbol
+ * free for us to call through to: inside this file, `curl_easy_init` means the
+ * static libcurl's, and the game's calls arrive at `shim_curl_easy_init`.
+ * Interposing a sixth means adding it to the intercept list in
+ * scripts/gen-def.sh, or the export stays bound to libcurl's own definition.
+ *
+ * Only calls from outside are interposed. libcurl's internal calls bind
+ * directly at link time and never come through here, which is what we want -
+ * the adaptations belong to the game's use of the API, not to libcurl's.
  *
  * This file is compiled against the pinned libcurl's own headers. That is not a
  * detail: an earlier version declared the API by hand and got CURLSHOPT_LOCKFUNC
@@ -35,12 +44,9 @@
  * callback and crashed libcurl on a null dereference inside the connection pool.
  * Real headers turn that class of mistake into a compile error.
  */
-/* CURL_EXTERN would otherwise be __declspec(dllimport) - correct for a caller,
- * wrong for us: we *define* five of these names, and a definition contradicting
- * an earlier dllimport declaration is at best a warning and at worst a call
- * routed through an import thunk to ourselves. CURL_STATICLIB makes CURL_EXTERN
- * empty, i.e. plain declarations, which is what a definition needs. The exports
- * come from the generated .def, not from any attribute here. */
+/* We link libcurl statically, so its own declarations must not be dllimport -
+ * that is exactly what CURL_STATICLIB turns off. Our exports come from the
+ * generated .def, not from any attribute here. */
 #define CURL_STATICLIB 1
 /* curl_easy_setopt is a *macro* under GCC (typecheck-gcc.h) that wraps the call
  * in a statement expression to type-check the option's argument. That is fine
@@ -58,7 +64,7 @@
 
 static CRITICAL_SECTION g_cs;
 static int  g_cs_ready = 0;
-static HMODULE g_real = NULL;
+static int  g_ready = 0;        /* init_once has run */
 static char g_ca[1024];
 static char g_logpath[1024];
 static int  g_log = 0;          /* enabled when XCURL_LOG=1 in the env */
@@ -71,17 +77,20 @@ static void xlog(const char* fmt, ...){
     fclose(f);
 }
 
-/* Resolved from xcurl_real.dll. Only what the interposed functions need to call
- * through to or use internally - everything else reaches libcurl as a forwarder
- * without passing through this DLL's code at all. */
-static CURL*  (*r_easy_init)(void);
-static void   (*r_easy_cleanup)(CURL*);
-static CURLcode (*r_easy_setopt)(CURL*, CURLoption, ...);
-static CURLcode (*r_easy_getinfo)(CURL*, CURLINFO, ...);
-static CURLM* (*r_multi_init)(void);
-static CURLMsg* (*r_multi_info_read)(CURLM*, int*);
-static CURLSH* (*r_share_init)(void);
-static CURLSHcode (*r_share_setopt)(CURLSH*, CURLSHoption, ...);
+/* The real libcurl entry points the interposed functions call through to.
+ *
+ * Bound at link time from the static libcurl rather than looked up: these are
+ * plain initialisers, and a name that libcurl stopped exporting is now a link
+ * error instead of a null pointer discovered mid-request. They stay function
+ * *pointers* only so the call sites read the same either way. */
+static CURL*  (*const r_easy_init)(void)                        = curl_easy_init;
+static void   (*const r_easy_cleanup)(CURL*)                    = curl_easy_cleanup;
+static CURLcode (*const r_easy_setopt)(CURL*, CURLoption, ...)  = curl_easy_setopt;
+static CURLcode (*const r_easy_getinfo)(CURL*, CURLINFO, ...)   = curl_easy_getinfo;
+static CURLM* (*const r_multi_init)(void)                       = curl_multi_init;
+static CURLMsg* (*const r_multi_info_read)(CURLM*, int*)        = curl_multi_info_read;
+static CURLSH* (*const r_share_init)(void)                      = curl_share_init;
+static CURLSHcode (*const r_share_setopt)(CURLSH*, CURLSHoption, ...) = curl_share_setopt;
 
 /* The connection pool shared by every easy handle this shim hands out - see (2)
  * in the file header for why it cannot live on the multi handle.
@@ -120,12 +129,14 @@ static void share_unlock(CURL* h, curl_lock_data data, void* ud){
 }
 
 static void init_once(void){
-    if (g_real) return;
+    if (g_ready) return;
     if (!g_cs_ready) return;            /* DllMain not run yet (shouldn't happen) */
     EnterCriticalSection(&g_cs);
-    if (!g_real){
+    if (!g_ready){
         char dir[1024]; HMODULE self=NULL;
-        /* FROM_ADDRESS|UNCHANGED_REFCOUNT - resolve this DLL's own path */
+        /* FROM_ADDRESS|UNCHANGED_REFCOUNT - resolve this DLL's own path. The CA
+         * bundle sits beside us in the title directory, which differs per
+         * install, so it cannot be a compiled-in path. */
         GetModuleHandleExA(0x4|0x2,(LPCSTR)&init_once,&self);
         dir[0]=0;
         if (self) GetModuleFileNameA(self, dir, sizeof dir);
@@ -134,43 +145,32 @@ static void init_once(void){
             size_t n=(size_t)(s-dir)+1;
             memcpy(g_ca,dir,n); strcpy(g_ca+n,"cacert.pem");
             memcpy(g_logpath,dir,n); strcpy(g_logpath+n,"xcurl.log");
-            char rp[1024]; memcpy(rp,dir,n); strcpy(rp+n,"xcurl_real.dll");
-            g_real=LoadLibraryA(rp);
+        } else {
+            strcpy(g_ca,"cacert.pem"); strcpy(g_logpath,"xcurl.log");
         }
-        if (!g_real) { g_ca[0]=0; strcpy(g_ca,"cacert.pem"); g_real=LoadLibraryA("xcurl_real.dll"); }
         { char v[8]={0}; if (GetEnvironmentVariableA("XCURL_LOG",v,sizeof v) && v[0]=='1') g_log=1; }
-        xlog("=== xcurl shim init: real=%p ca=%s ===\n", (void*)g_real, g_ca);
-        if (g_real){
-            HMODULE r=g_real;
-            r_easy_init      =(void*)GetProcAddress(r,"curl_easy_init");
-            r_easy_cleanup   =(void*)GetProcAddress(r,"curl_easy_cleanup");
-            r_easy_setopt    =(void*)GetProcAddress(r,"curl_easy_setopt");
-            r_easy_getinfo   =(void*)GetProcAddress(r,"curl_easy_getinfo");
-            r_multi_init     =(void*)GetProcAddress(r,"curl_multi_init");
-            r_multi_info_read=(void*)GetProcAddress(r,"curl_multi_info_read");
-            r_share_init     =(void*)GetProcAddress(r,"curl_share_init");
-            r_share_setopt   =(void*)GetProcAddress(r,"curl_share_setopt");
+        xlog("=== xcurl shim init: %s ca=%s ===\n", curl_version(), g_ca);
 
-            /* Escape hatch: XCURL_NO_SHARE=1 restores connection-per-request
-             * behavior without a rebuild, so a regression in the pool can be
-             * isolated in a single launch. */
-            char ns[8]={0};
-            int no_share = GetEnvironmentVariableA("XCURL_NO_SHARE",ns,sizeof ns) && ns[0]=='1';
-            if (!no_share && r_share_init && r_share_setopt){
-                int i;
-                for (i=0;i<CURL_LOCK_DATA_LAST;i++)
-                    g_share_lk[i] = CreateSemaphoreA(NULL, 1, 1, NULL);
-                g_share = r_share_init();
-                if (g_share){
-                    r_share_setopt(g_share, CURLSHOPT_LOCKFUNC,   share_lock);
-                    r_share_setopt(g_share, CURLSHOPT_UNLOCKFUNC, share_unlock);
-                    r_share_setopt(g_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_CONNECT);
-                    r_share_setopt(g_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
-                    r_share_setopt(g_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);
-                }
+        /* Escape hatch: XCURL_NO_SHARE=1 restores connection-per-request
+         * behavior without a rebuild, so a regression in the pool can be
+         * isolated in a single launch. */
+        char ns[8]={0};
+        int no_share = GetEnvironmentVariableA("XCURL_NO_SHARE",ns,sizeof ns) && ns[0]=='1';
+        if (!no_share){
+            int i;
+            for (i=0;i<CURL_LOCK_DATA_LAST;i++)
+                g_share_lk[i] = CreateSemaphoreA(NULL, 1, 1, NULL);
+            g_share = r_share_init();
+            if (g_share){
+                r_share_setopt(g_share, CURLSHOPT_LOCKFUNC,   share_lock);
+                r_share_setopt(g_share, CURLSHOPT_UNLOCKFUNC, share_unlock);
+                r_share_setopt(g_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_CONNECT);
+                r_share_setopt(g_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
+                r_share_setopt(g_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);
             }
-            xlog("share=%p (no_share=%d)\n", (void*)g_share, no_share);
         }
+        xlog("share=%p (no_share=%d)\n", (void*)g_share, no_share);
+        g_ready = 1;
     }
     LeaveCriticalSection(&g_cs);
 }
@@ -237,9 +237,11 @@ static size_t write_tramp(char* ptr, size_t sz, size_t nm, void* ud){
     return n;   /* no real callback known: pretend fully consumed */
 }
 
-/* ---- interposed exports (everything else is a forwarder from the .def) ---- */
+/* ---- interposed exports ----------------------------------------------------
+ * Defined under a shim_ prefix and exported as libcurl's name by the generated
+ * .def. Everything else in the export table is the static libcurl's own. */
 
-CURL* curl_easy_init(void){
+CURL* shim_curl_easy_init(void){
     init_once();
     if(!r_easy_init) return NULL;
     CURL* h=r_easy_init();
@@ -248,7 +250,7 @@ CURL* curl_easy_init(void){
     return h;
 }
 
-void curl_easy_cleanup(CURL* h){
+void shim_curl_easy_cleanup(CURL* h){
     init_once(); slot_del(h);
     if(r_easy_cleanup) r_easy_cleanup(h);
 }
@@ -257,7 +259,7 @@ void curl_easy_cleanup(CURL* h){
  * one argument of pointer size on x86_64 (long, pointer, curl_off_t or function
  * pointer, never a float), so pulling one `void*` out and passing it on is a
  * faithful forward for the whole option space. */
-CURLcode curl_easy_setopt(CURL* h, CURLoption o, ...){
+CURLcode shim_curl_easy_setopt(CURL* h, CURLoption o, ...){
     va_list ap; void* v;
     init_once();
     va_start(ap, o); v = va_arg(ap, void*); va_end(ap);
@@ -348,8 +350,10 @@ CURLcode curl_easy_setopt(CURL* h, CURLoption o, ...){
 }
 
 /* Interposed for the multi-handle census only: it is how we know libHttpClient
- * allocates one cache per request, which is the entire reason g_share exists. */
-CURLM* curl_multi_init(void){
+ * allocates one cache per request, which is the entire reason g_share exists.
+ * Only the game's calls land here; libcurl's internal ones bind straight to the
+ * static definition. */
+CURLM* shim_curl_multi_init(void){
     init_once();
     CURLM* m = r_multi_init?r_multi_init():NULL;
     if(g_log){
@@ -362,7 +366,7 @@ CURLM* curl_multi_init(void){
 /* Interposed to log completions. NUM_CONNECTS is the direct answer to "did this
  * transfer reuse a connection": 0 means it came out of the pool, and a reused
  * connection also reports appconnect=0 because no handshake happened. */
-CURLMsg* curl_multi_info_read(CURLM* m, int* q){
+CURLMsg* shim_curl_multi_info_read(CURLM* m, int* q){
     init_once();
     CURLMsg* msg = r_multi_info_read ? r_multi_info_read(m,q) : NULL;
     if(g_log && msg && msg->msg==CURLMSG_DONE && msg->easy_handle){
