@@ -1,7 +1,7 @@
 /* XCurl.dll shim: a real libcurl, adapted to what GDK titles expect of XCurl.
  *
  * GDK's XCurl exports a subset of libcurl's C API, so a stock libcurl can stand
- * in for it. Three things still have to be adapted, and each is here because it
+ * in for it. Two things still have to be adapted, and each is here because it
  * cannot be expressed as a curl option the game would set for itself:
  *
  *   1. CA bundle. The game's libHttpClient never sets CURLOPT_CAINFO, and a
@@ -17,10 +17,6 @@
  *      rebuilt TCP+TLS to a host it had just been talking to (median 209ms).
  *      A share handle is the only cache that outlives a multi. With it, the
  *      title's achievement paging went from 609ms to 302ms per page.
- *
- *   3. A Minecraft URL bug. It builds People Hub URLs with an empty owner -
- *      /users/xuid()/people/... - which peoplehub rejects with HTTP 400 "Owner
- *      XUID is required", leaving the in-game Friends list empty.
  *
  * libcurl is linked into this DLL statically, so the shipped XCurl.dll is one
  * self-contained file with no dependency beyond the Windows API. Its exports are
@@ -264,33 +260,13 @@ CURLcode shim_curl_easy_setopt(CURL* h, CURLoption o, ...){
 
     if(o==CURLOPT_URL && v){
         const char* url=(const char*)v;
-        /* Rewrite Minecraft's empty People Hub owner - see (3) in the header.
-         * The rewritten URL must outlive this call: libcurl keeps the
-         * CURLOPT_URL pointer, so a stack/transient copy dangles and faults in
-         * perform. Allocate it and leak it - tiny, and only on Friends calls. */
-        const char* eff=url;
-        const char* bad=strstr(url,"/users/xuid()/");
-        char* fixed=NULL;
-        if(bad){
-            size_t pre=(size_t)(bad-url);
-            const char* rest=bad+14;              /* strlen("/users/xuid()/") */
-            size_t need=pre+10+strlen(rest)+1;    /* 10 = strlen("/users/me/") */
-            fixed=(char*)malloc(need);
-            if(fixed){
-                memcpy(fixed,url,pre);
-                memcpy(fixed+pre,"/users/me/",10);
-                strcpy(fixed+pre+10,rest);
-                eff=fixed;
-                xlog("rewrote empty xuid() -> me: %s\n", fixed);
-            }
-        }
         if(g_log){
             EnterCriticalSection(&g_cs);
             struct hslot* s=slot_find(h,1);
             if(s){
-                strncpy(s->url,eff,255); s->url[255]=0;
+                strncpy(s->url,url,255); s->url[255]=0;
                 s->blen=0; s->body[0]=0;
-                s->watch=url_watched(eff);
+                s->watch=url_watched(url);
                 /* if WRITEFUNCTION was already set on this handle and the URL is
                  * now a watched one, install the trampoline retroactively */
                 if(s->watch && s->real_wf && !s->wrapped && r_easy_setopt){
@@ -309,7 +285,7 @@ CURLcode shim_curl_easy_setopt(CURL* h, CURLoption o, ...){
             }
             LeaveCriticalSection(&g_cs);
         }
-        return r_easy_setopt?r_easy_setopt(h,o,eff):CURLE_FAILED_INIT;
+        return r_easy_setopt?r_easy_setopt(h,o,url):CURLE_FAILED_INIT;
     }
     /* Body-capture wrap - ONLY active under XCURL_LOG and ONLY for watched URLs.
      * Everything else falls through to the real libcurl untouched. */
