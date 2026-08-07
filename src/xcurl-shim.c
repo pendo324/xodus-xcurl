@@ -1,7 +1,7 @@
 /* XCurl.dll shim: a real libcurl, adapted to what GDK titles expect of XCurl.
  *
  * GDK's XCurl exports a subset of libcurl's C API, so a stock libcurl can stand
- * in for it. Two things still have to be adapted, and each is here because it
+ * in for it. Three things still have to be adapted, and each is here because it
  * cannot be expressed as a curl option the game would set for itself:
  *
  *   1. CA bundle. The game's libHttpClient never sets CURLOPT_CAINFO, and a
@@ -17,6 +17,11 @@
  *      rebuilt TCP+TLS to a host it had just been talking to (median 209ms).
  *      A share handle is the only cache that outlives a multi. With it, the
  *      title's achievement paging went from 609ms to 302ms per page.
+ *
+ *   3. Malformed URLs. The title sometimes asks for a URL containing a raw
+ *      space, which libcurl's parser rejects outright and the shipped XCurl's
+ *      evidently does not. The name comes from a server-side manifest, so the
+ *      title cannot spell it any other way. See url_repair below.
  *
  * libcurl is linked into this DLL statically, so the shipped XCurl.dll is one
  * self-contained file with no dependency beyond the Windows API. Its exports are
@@ -197,6 +202,35 @@ static void slot_del(CURL* h){
     LeaveCriticalSection(&g_cs);
 }
 
+/* Repair a URL the title spelled in a way libcurl's parser rejects.
+ *
+ * GDK titles occasionally pass a URL containing a raw space: Minecraft asks for
+ * a CDN asset literally named "logomark_48x48 (1).png", and libcurl answers
+ * CURLE_URL_MALFORMAT before a byte goes out. Whatever parser the shipped XCurl
+ * uses accepts it, so this is another property of how the title uses the API,
+ * not a defect in libcurl - and the title has no way to spell the request
+ * differently, since the name comes from a server-side manifest.
+ *
+ * Only URLs libcurl would otherwise reject are touched; one that parses is
+ * forwarded byte-identical, so nothing here can perturb the pre-signed Xbox Live
+ * request URIs. Re-encoding would be safe on those anyway - CURLU_URLENCODE
+ * leaves existing %XX escapes alone, verified against the pinned 8.21.0 - but
+ * "never touch what already works" is the cheaper property to be sure of.
+ *
+ * Returns a curl_free-able string, or NULL to mean "use the original as-is".
+ */
+static char* url_repair(const char* url){
+    CURLU* u = curl_url();
+    char* out = NULL;
+    if(!u) return NULL;
+    if(curl_url_set(u, CURLUPART_URL, url, 0) != CURLUE_OK
+       && curl_url_set(u, CURLUPART_URL, url,
+                       CURLU_ALLOW_SPACE|CURLU_URLENCODE) == CURLUE_OK)
+        curl_url_get(u, CURLUPART_URL, &out, 0);
+    curl_url_cleanup(u);
+    return out;
+}
+
 /* The in-game social/profile surfaces whose responses we want to see. Anything
  * NOT on this list is never touched by the body-capture wrap. */
 static int url_watched(const char* u){
@@ -260,6 +294,9 @@ CURLcode shim_curl_easy_setopt(CURL* h, CURLoption o, ...){
 
     if(o==CURLOPT_URL && v){
         const char* url=(const char*)v;
+        /* NULL for every URL that already parses, which is nearly all of them */
+        char* fixed=url_repair(url);
+        if(fixed){ if(g_log) xlog("FIXURL %s -> %s\n", url, fixed); url=fixed; }
         if(g_log){
             EnterCriticalSection(&g_cs);
             struct hslot* s=slot_find(h,1);
@@ -285,7 +322,11 @@ CURLcode shim_curl_easy_setopt(CURL* h, CURLoption o, ...){
             }
             LeaveCriticalSection(&g_cs);
         }
-        return r_easy_setopt?r_easy_setopt(h,o,url):CURLE_FAILED_INIT;
+        /* libcurl copies CURLOPT_URL, so the repaired string need not outlive
+         * this call - the caller's own buffer never did either. */
+        CURLcode rc = r_easy_setopt?r_easy_setopt(h,o,url):CURLE_FAILED_INIT;
+        if(fixed) curl_free(fixed);
+        return rc;
     }
     /* Body-capture wrap - ONLY active under XCURL_LOG and ONLY for watched URLs.
      * Everything else falls through to the real libcurl untouched. */
