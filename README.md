@@ -27,11 +27,13 @@ Set `XCURL_NO_SHARE=1` to disable the share handle without rebuilding, so a susp
 
 This is experimental: the bundled `libHttpClient` may deliberately avoid reusing connections for a reason that has not surfaced yet. In testing it produces real gains without any noticeable regressions, so it is enabled by default.
 
+**Malformed URLs.** Titles sometimes request a URL with a raw space in it — Minecraft asks for a CDN asset literally named `logomark_48x48 (1).png`, and libcurl's URL parser answers `CURLE_URL_MALFORMAT` before a byte goes out. The name comes from a server-side manifest, so the title cannot spell it differently, and the `XCurl` it was written against clearly accepts it. The shim percent-encodes such a URL back into something legal. Only URLs libcurl would otherwise *reject* are touched — one that parses is forwarded byte-identical, so a pre-signed request URI can never be perturbed.
+
 Everything else is the statically linked `libcurl`'s own code, exported directly. Only the five interposed functions pass through the shim, and only when the *game* calls them — `libcurl`'s internal calls bind at link time and never come back through here.
 
 ## Why a shim and not a patched `libcurl`
 
-Every input is a stock msys2 package pinned by filename and SHA-256 in [`third_party/xcurl-msys2.lock`](third_party/xcurl-msys2.lock). Anyone can re-run the build and get the same bytes without trusting a binary we hand them. Building `libcurl` from source would trade that away for a perpetual rebase of the OpenSSL/nghttp2/ngtcp2/libpsl/libssh2/zstd/zlib closure — and it would buy nothing, since both adaptations above are properties of how the *title* uses the API rather than defects in `libcurl`. A patched `libcurl` would still need the same interposition.
+Every input is a stock msys2 package pinned by filename and SHA-256 in [`third_party/xcurl-msys2.lock`](third_party/xcurl-msys2.lock). Anyone can re-run the build and get the same bytes without trusting a binary we hand them. Building `libcurl` from source would trade that away for a perpetual rebase of the OpenSSL/nghttp2/ngtcp2/libpsl/libssh2/zstd/zlib closure — and it would buy nothing, since every adaptation above is a property of how the *title* uses the API rather than a defect in `libcurl`. A patched `libcurl` would still need the same interposition.
 
 Note what the static link does and does not preserve. The shipped `XCurl.dll` is *not* itself a stock artifact you can checksum against msys2, the way a copied `libcurl-4.dll` would be; it is reproducible **from** stock artifacts instead.
 
@@ -60,7 +62,7 @@ The shim is compiled against the `curl.h` from the *same pinned package*, so its
 
 ## Diagnostics
 
-`XCURL_LOG=1` writes `xcurl.log` beside the DLL: one line per completed transfer with the HTTP status, whether a new connection had to be created (`newconn=0` means the pool was used), and the TCP/TLS/total timings. It also captures response bodies for Xbox Live social and profile endpoints, which is how the People Hub bug above was found. It is off by default — those bodies contain account data.
+`XCURL_LOG=1` writes `xcurl.log` beside the DLL: one line per completed transfer with the HTTP status, whether a new connection had to be created (`newconn=0` means the pool was used), and the TCP/TLS/total timings. It also captures response bodies for Xbox Live social and profile endpoints, which is how the presence and malformed-URL problems above were found. It is off by default — those bodies contain account data.
 
 ## Layout
 
