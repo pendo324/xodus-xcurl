@@ -27,13 +27,11 @@ Set `XCURL_NO_SHARE=1` to disable the share handle without rebuilding, so a susp
 
 This is experimental: the bundled `libHttpClient` may deliberately avoid reusing connections for a reason that has not surfaced yet. In testing it produces real gains without any noticeable regressions, so it is enabled by default.
 
-**A Minecraft URL bug.** Minecraft builds People Hub URLs with an empty owner — `/users/xuid()/people/...` — which peoplehub rejects with HTTP 400 "Owner XUID is required", leaving the in-game Friends list empty. The shim rewrites it to `/users/me/`.
-
 Everything else is the statically linked `libcurl`'s own code, exported directly. Only the five interposed functions pass through the shim, and only when the *game* calls them — `libcurl`'s internal calls bind at link time and never come back through here.
 
 ## Why a shim and not a patched `libcurl`
 
-Every input is a stock msys2 package pinned by filename and SHA-256 in [`third_party/xcurl-msys2.lock`](third_party/xcurl-msys2.lock). Anyone can re-run the build and get the same bytes without trusting a binary we hand them. Building `libcurl` from source would trade that away for a perpetual rebase of the OpenSSL/nghttp2/ngtcp2/libpsl/libssh2/zstd/zlib closure — and the Minecraft URL rewrite would still need a shim regardless, since it is a title bug rather than a `libcurl` one.
+Every input is a stock msys2 package pinned by filename and SHA-256 in [`third_party/xcurl-msys2.lock`](third_party/xcurl-msys2.lock). Anyone can re-run the build and get the same bytes without trusting a binary we hand them. Building `libcurl` from source would trade that away for a perpetual rebase of the OpenSSL/nghttp2/ngtcp2/libpsl/libssh2/zstd/zlib closure — and it would buy nothing, since both adaptations above are properties of how the *title* uses the API rather than defects in `libcurl`. A patched `libcurl` would still need the same interposition.
 
 Note what the static link does and does not preserve. The shipped `XCurl.dll` is *not* itself a stock artifact you can checksum against msys2, the way a copied `libcurl-4.dll` would be; it is reproducible **from** stock artifacts instead.
 
