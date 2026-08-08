@@ -1,0 +1,28 @@
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build XCurl.dll
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install mingw-w64
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mingw-w64 zstd pkg-config
+      - uses: actions/cache@v4
+        with:
+          path: build/work
+          key: xcurl-msys2-${{ hashFiles('third_party/xcurl-msys2.lock', 'third_party/cacert.lock') }}
+      - name: Build
+        run: scripts/build.sh
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: xcurl
+          path: build/set
+          if-no-files-found: error
