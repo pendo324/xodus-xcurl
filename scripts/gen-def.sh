@@ -38,8 +38,12 @@ INTERCEPT=(
   curl_multi_info_read
 )
 
+# binutils has changed this table's row format across versions - older ones print
+# "[ N] name", newer ones add a "+base[...]" ordinal column in between - but the
+# exported name is always the last field either way, so match on the row's leading
+# "[ N]" instead of a column that isn't always there.
 names="$("$OBJDUMP" -p "$REAL" \
-  | awk '/\[Ordinal\/Name Pointer\] Table/{g=1;next} g&&/^$/{g=0} g&&/\+base\[/{print $NF}' \
+  | awk '/\[Ordinal\/Name Pointer\] Table/{g=1;next} g&&/^$/{g=0} g&&/^\t\[/{print $NF}' \
   | sort -u)"
 [ -n "$names" ] || { echo "!! no exports found in $REAL" >&2; exit 1; }
 
