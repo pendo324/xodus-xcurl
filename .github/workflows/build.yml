@@ -20,6 +20,10 @@ jobs:
           key: xcurl-msys2-${{ hashFiles('third_party/xcurl-msys2.lock', 'third_party/cacert.lock') }}
       - name: Build
         run: scripts/build.sh
+      - name: Generate checksums
+        run: |
+          cd build/set
+          for f in *; do sha512sum "$f" > "$f.sha512sum"; done
       - name: Upload
         uses: actions/upload-artifact@v7
         with:
