@@ -107,9 +107,13 @@ fwd="$("$OBJDUMP" -p "$OUT/XCurl.dll" | grep -c 'Forwarder RVA' || true)"
 # Table lists an entry per export too, but its last field is the RVA - or, for a
 # forwarder, the target - so scraping both tables would double the count and let
 # a name go missing behind a matching stray token.
+#
+# Matched on each row's leading "[ N]" rather than a "+base[...]" column, since
+# binutils has changed whether that column is printed here across versions -
+# see scripts/gen-def.sh, which reads the same table for the same reason.
 exports() {
   "$OBJDUMP" -p "$1" \
-    | awk '/\[Ordinal\/Name Pointer\] Table/{g=1;next} g&&/^$/{g=0} g&&/\+base\[/{print $NF}' \
+    | awk '/\[Ordinal\/Name Pointer\] Table/{g=1;next} g&&/^$/{g=0} g&&/^\t\[/{print $NF}' \
     | sort -u
 }
 exp_real="$(exports "$ROOT/bin/libcurl-4.dll")"
