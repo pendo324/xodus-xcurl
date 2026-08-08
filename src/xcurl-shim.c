@@ -411,3 +411,9 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID v){
     if(reason==DLL_PROCESS_ATTACH){ InitializeCriticalSection(&g_cs); g_cs_ready=1; }
     return TRUE;
 }
+
+/* mingw-w64's DLL startup object calls both DllEntryPoint and DllMain - the
+ * former isn't optional, and nothing supplies a default when it's missing. */
+BOOL WINAPI DllEntryPoint(HINSTANCE h, DWORD reason, LPVOID v){
+    return DllMain(h, reason, v);
+}
